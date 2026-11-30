@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>DICE</title>
+    <title>DICE Multiplayer</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap" rel="stylesheet">
     <style>
@@ -35,7 +35,7 @@
         .dot {
             width: 14px;
             height: 14px;
-            background-color: #0f172a; /* slate-900 */
+            background-color: #0f172a;
             border-radius: 50%;
             margin: auto;
             box-shadow: inset 0 2px 4px rgba(0,0,0,0.4);
@@ -59,13 +59,13 @@
         }
         
         .die.held {
-            background-color: #fef08a; /* yellow-200 */
+            background-color: #fef08a;
             box-shadow: 0 0 0 4px #eab308, 0 8px 12px rgba(0,0,0,0.4); 
             transform: translateY(-6px) scale(1.05);
         }
         
         .die.locked {
-            background-color: #cbd5e1; /* slate-300 */
+            background-color: #cbd5e1;
             cursor: not-allowed;
             opacity: 0.85;
             box-shadow: inset 0 0 8px rgba(0,0,0,0.2), 0 2px 4px rgba(0,0,0,0.2);
@@ -88,25 +88,30 @@
             pointer-events: none;
         }
 
-        /* Custom Scrollbar for scoreboard */
+        /* Custom Scrollbar */
         ::-webkit-scrollbar { width: 6px; }
         ::-webkit-scrollbar-track { background: #111827; }
         ::-webkit-scrollbar-thumb { background: #374151; border-radius: 4px; }
         ::-webkit-scrollbar-thumb:hover { background: #4b5563; }
-
     </style>
 </head>
 <body class="bg-emerald-900 text-white min-h-screen flex flex-col md:flex-row antialiased selection:bg-emerald-500">
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="fixed inset-0 bg-emerald-950 z-[100] flex flex-col items-center justify-center transition-opacity duration-500">
+        <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-emerald-400 mb-4"></div>
+        <h2 class="text-xl font-bold text-emerald-300 tracking-widest uppercase">Connecting to Game...</h2>
+    </div>
 
     <!-- Toast Notification -->
     <div id="toast" class="fixed top-6 left-1/2 transform -translate-x-1/2 -translate-y-[150%] opacity-0 transition-all duration-300 z-50 bg-gray-900 text-emerald-300 px-8 py-4 rounded-2xl shadow-2xl font-bold border border-emerald-700 pointer-events-none text-center min-w-[280px] text-lg">
         Message
     </div>
 
-    <!-- Turn Announcement Overlay -->
+    <!-- Turn Announcement Overlay (Scaled down 40% from original) -->
     <div id="turn-announcement" class="fixed inset-0 flex items-center justify-center pointer-events-none z-[60] opacity-0 transition-opacity duration-500 backdrop-blur-sm bg-black/40">
-        <div id="turn-announcement-box" class="bg-emerald-900 border-[3px] border-amber-500 rounded-2xl p-5 md:p-7 shadow-[0_0_30px_rgba(245,158,11,0.5)] transform scale-50 transition-transform duration-500 ease-out">
-            <h2 id="turn-announcement-text" class="text-3xl md:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-b from-amber-200 to-amber-500 uppercase tracking-widest drop-shadow-lg text-center whitespace-nowrap">
+        <div id="turn-announcement-box" class="bg-emerald-900 border-2 border-amber-500 rounded-xl p-3 md:p-4 shadow-[0_0_20px_rgba(245,158,11,0.5)] transform scale-50 transition-transform duration-500 ease-out">
+            <h2 id="turn-announcement-text" class="text-xl md:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-b from-amber-200 to-amber-500 uppercase tracking-widest drop-shadow-md text-center whitespace-nowrap">
                 Player's Turn!
             </h2>
         </div>
@@ -119,7 +124,7 @@
         <!-- Turn Dashboard -->
         <div class="bg-emerald-800 rounded-3xl p-6 shadow-2xl w-full max-w-lg mb-6 border border-emerald-700 relative overflow-hidden">
             <div class="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-400 to-blue-500"></div>
-            <h2 class="text-2xl font-black text-center text-emerald-100 uppercase tracking-wide" id="current-player-name">Player's Turn</h2>
+            <h2 class="text-2xl font-black text-center text-emerald-100 uppercase tracking-wide" id="current-player-name">Waiting...</h2>
             
             <div class="flex justify-between items-end mt-6 bg-emerald-900/50 p-4 rounded-2xl">
                 <div>
@@ -169,6 +174,7 @@
                 <p>3 Pairs = 1500 &nbsp; | &nbsp; 1-6 Straight = 1500</p>
                 <p class="text-emerald-500 mt-2 font-bold">First to 10,000 wins!</p>
                 <p class="text-amber-500 mt-1 font-bold text-[10px] uppercase tracking-wider">Must score 650 to get on board</p>
+                <p class="text-blue-400 mt-1 font-bold text-[10px] uppercase tracking-wider">🟢 Live Multiplayer Active</p>
             </div>
         </div>
     </aside>
@@ -181,20 +187,38 @@
         </button>
     </div>
 
-    <script>
-        // Game State
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Firebase Configuration & Initialization
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'dice-multiplayer-app';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // Firestore Path Requirements
+        const gameStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'gameState', 'default');
+
+        // Game State Variables
         const WINNING_SCORE = 10000;
-        let players = [
-            { name: 'Shayne', score: 0 },
-            { name: 'Mawmaw', score: 0 }
-        ];
-        let currentPlayerIndex = 0;
-        let turnScore = 0;
-        // Dice states: 'unrolled', 'rolled', 'held', 'locked'
-        let dice = Array(6).fill().map((_, id) => ({ id, value: 1, state: 'unrolled', rolling: false }));
-        let isAnimating = false;
+        let localState = null;
         let toastTimeout;
         let turnAnnouncementTimeout;
+        let lastToastTs = 0; // Prevent repeating synced toasts on initial load
+
+        const defaultState = {
+            players: [
+                { name: 'Shayne', score: 0 },
+                { name: 'Mawmaw', score: 0 }
+            ],
+            currentPlayerIndex: 0,
+            turnScore: 0,
+            dice: Array(6).fill().map((_, id) => ({ id, value: 1, state: 'unrolled', rolling: false })),
+            toast: { msg: '', ts: 0 }
+        };
 
         // DOM Elements
         const diceContainer = document.getElementById('dice-container');
@@ -204,6 +228,60 @@
         const potentialScoreDisplay = document.getElementById('potential-score-display');
         const btnRoll = document.getElementById('btn-roll');
         const btnBank = document.getElementById('btn-bank');
+        const loadingOverlay = document.getElementById('loading-overlay');
+
+        // Initialize Authentication & Sync
+        async function initGameSession() {
+            try {
+                if (typeof __initial_auth_token !== 'undefined') {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                
+                onSnapshot(gameStateRef, (docSnap) => {
+                    loadingOverlay.style.opacity = '0';
+                    setTimeout(() => loadingOverlay.style.display = 'none', 500);
+
+                    if (docSnap.exists()) {
+                        const previousState = localState;
+                        localState = docSnap.data();
+                        
+                        // Fire synced toast if it's new
+                        if (localState.toast && localState.toast.ts > lastToastTs) {
+                            lastToastTs = localState.toast.ts;
+                            showToast(localState.toast.msg);
+                        }
+
+                        // Fire turn announcement if turn changed
+                        if (previousState && previousState.currentPlayerIndex !== localState.currentPlayerIndex) {
+                            if (localState.players.length > 0) {
+                                showTurnAnnouncement(localState.players[localState.currentPlayerIndex].name);
+                            }
+                        }
+
+                        updateUI();
+                    } else {
+                        // Document doesn't exist, create it
+                        updateGameState(defaultState);
+                    }
+                }, (error) => {
+                    console.error("Firestore sync error:", error);
+                });
+            } catch (e) {
+                console.error("Auth error:", e);
+                alert("Failed to connect to multiplayer server.");
+            }
+        }
+
+        async function updateGameState(updates) {
+            if (!auth.currentUser) return;
+            try {
+                await setDoc(gameStateRef, updates, { merge: true });
+            } catch (e) {
+                console.error("Error updating state", e);
+            }
+        }
 
         // Scoring Logic
         function getValidScore(diceVals) {
@@ -212,37 +290,31 @@
             const counts = {1:0, 2:0, 3:0, 4:0, 5:0, 6:0};
             diceVals.forEach(v => counts[v]++);
 
-            // Check Straight (1,2,3,4,5,6)
             if (diceVals.length === 6 && counts[1]===1 && counts[2]===1 && counts[3]===1 && counts[4]===1 && counts[5]===1 && counts[6]===1) return 1500;
 
-            // Check 3 Pairs
             let pairs = 0;
             for (let i = 1; i <= 6; i++) if (counts[i] === 2) pairs++;
             if (diceVals.length === 6 && pairs === 3) return 1500;
 
-            // Standard Combinations
             for (let i = 1; i <= 6; i++) {
                 let count = counts[i];
                 if (count >= 3) {
                     let base = (i === 1) ? 1000 : i * 100;
-                    score += base * Math.pow(2, count - 3); // 3 of kind = x1, 4 = x2, 5 = x4, etc.
+                    score += base * Math.pow(2, count - 3); 
                 } else if (i === 1) {
                     score += count * 100;
                 } else if (i === 5) {
                     score += count * 50;
                 } else if (count > 0) {
-                    // Contains a non-scoring die, so the entire selection is invalid
                     return 0; 
                 }
             }
             return score;
         }
 
-        // Detect Farkle (No possible points in the roll)
         function hasAnyScore(diceVals) {
             const counts = {1:0, 2:0, 3:0, 4:0, 5:0, 6:0};
             diceVals.forEach(v => counts[v]++);
-
             if (counts[1] > 0 || counts[5] > 0) return true;
             let pairs = 0;
             for (let i = 1; i <= 6; i++) {
@@ -250,12 +322,12 @@
                 if (counts[i] === 2) pairs++;
             }
             if (pairs === 3) return true;
-
             return false;
         }
 
         // UI Feedback
         function showToast(msg, duration = 3000) {
+            if (!msg) return;
             const toast = document.getElementById('toast');
             toast.innerHTML = msg;
             toast.classList.remove('-translate-y-[150%]', 'opacity-0');
@@ -303,12 +375,17 @@
         }
 
         function updateUI() {
+            if (!localState) return;
+
+            const isAnimating = localState.dice.some(d => d.rolling);
+            const { players, currentPlayerIndex, turnScore, dice } = localState;
+
             // Render Dice
             diceContainer.innerHTML = dice.map(d => {
                 const isUnrolled = d.state === 'unrolled';
                 const content = isUnrolled ? '' : `<div class="die-grid">${getDotsHTML(d.value)}</div>`;
                 return `
-                    <div class="die ${d.state} ${d.rolling ? 'rolling' : ''}" onclick="toggleDie(${d.id})">
+                    <div class="die ${d.state} ${d.rolling ? 'rolling' : ''}" onclick="window.toggleDie(${d.id})">
                         ${content}
                     </div>
                 `;
@@ -318,7 +395,7 @@
             scoreboardEl.innerHTML = players.map((p, i) => `
                 <div class="p-3 rounded-xl border ${i === currentPlayerIndex ? 'bg-emerald-900/50 border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.2)]' : 'bg-gray-800 border-gray-700 opacity-70'} flex justify-between items-center transition-all">
                     <div class="flex items-center gap-2">
-                        <button onclick="removePlayer(${i})" class="text-gray-500 hover:text-red-400 transition-colors text-sm px-1 active:scale-90" title="Remove ${p.name}">✖</button>
+                        <button onclick="window.removePlayer(${i})" class="text-gray-500 hover:text-red-400 transition-colors text-sm px-1 active:scale-90" title="Remove ${p.name}">✖</button>
                         <span class="font-bold ${i === currentPlayerIndex ? 'text-emerald-400' : 'text-gray-300'}">${p.name}</span>
                     </div>
                     <span class="font-mono text-lg ${i === currentPlayerIndex ? 'text-white' : 'text-gray-400'}">${p.score.toLocaleString()}</span>
@@ -326,10 +403,15 @@
             `).join('');
 
             // Update Dash
-            currentPlayerNameEl.textContent = `${players[currentPlayerIndex].name}'s Turn`;
+            if (players.length > 0) {
+                currentPlayerNameEl.textContent = `${players[currentPlayerIndex].name}'s Turn`;
+            } else {
+                currentPlayerNameEl.textContent = `No Players`;
+            }
+            
             turnScoreDisplay.textContent = turnScore.toLocaleString();
 
-            // Calculate potential score of held dice
+            // Calculate potential score
             let heldVals = dice.filter(d => d.state === 'held').map(d => d.value);
             let potentialScore = getValidScore(heldVals);
             
@@ -350,67 +432,73 @@
             let hasActiveDice = dice.some(d => d.state === 'rolled' || d.state === 'held');
             let canRoll = false;
             let canBank = false;
-            let needsToGetOnBoard = players[currentPlayerIndex].score === 0;
-            let currentTurnTotal = turnScore + potentialScore;
+            
+            if (players.length > 0) {
+                let needsToGetOnBoard = players[currentPlayerIndex].score === 0;
+                let currentTurnTotal = turnScore + potentialScore;
 
-            if (!hasActiveDice && turnScore === 0) {
-                // Initial state
-                canRoll = true;
-            } else {
-                // Mid-turn
-                if (heldVals.length > 0 && potentialScore > 0) {
+                if (!hasActiveDice && turnScore === 0) {
                     canRoll = true;
-                    if (!needsToGetOnBoard || currentTurnTotal >= 650) {
-                        canBank = true;
+                } else {
+                    if (heldVals.length > 0 && potentialScore > 0) {
+                        canRoll = true;
+                        if (!needsToGetOnBoard || currentTurnTotal >= 650) {
+                            canBank = true;
+                        }
                     }
+                }
+
+                if (needsToGetOnBoard && currentTurnTotal < 650 && hasActiveDice) {
+                    btnBank.innerHTML = `Bank<br><span class="text-xs normal-case tracking-normal opacity-80">(Need 650)</span>`;
+                } else {
+                    btnBank.innerHTML = "Bank";
                 }
             }
 
-            // Update bank button text if needed
-            if (needsToGetOnBoard && currentTurnTotal < 650 && hasActiveDice) {
-                btnBank.innerHTML = `Bank<br><span class="text-xs normal-case tracking-normal opacity-80">(Need 650)</span>`;
-            } else {
-                btnBank.innerHTML = "Bank";
-            }
-
-            btnRoll.disabled = !canRoll || isAnimating;
-            btnBank.disabled = !canBank || isAnimating;
+            btnRoll.disabled = !canRoll || isAnimating || players.length === 0;
+            btnBank.disabled = !canBank || isAnimating || players.length === 0;
         }
 
-        function toggleDie(id) {
-            if (isAnimating) return;
-            let die = dice.find(d => d.id === id);
+        // Global Game Actions (attached to window for inline onclick)
+        window.toggleDie = async function(id) {
+            if (!localState || localState.dice.some(d => d.rolling)) return;
+            
+            let newDice = [...localState.dice];
+            let die = newDice.find(d => d.id === id);
+            if (!die) return;
+
             if (die.state === 'rolled') die.state = 'held';
             else if (die.state === 'held') die.state = 'rolled';
-            updateUI();
+            
+            await updateGameState({ dice: newDice });
         }
 
-        function handleRoll() {
-            if (isAnimating || btnRoll.disabled) return;
+        window.handleRoll = async function() {
+            if (!localState || localState.dice.some(d => d.rolling) || btnRoll.disabled) return;
 
-            let hasActiveDice = dice.some(d => d.state === 'rolled' || d.state === 'held');
-            let heldDice = dice.filter(d => d.state === 'held');
+            let newDice = JSON.parse(JSON.stringify(localState.dice));
+            let newTurnScore = localState.turnScore;
+            let hasActiveDice = newDice.some(d => d.state === 'rolled' || d.state === 'held');
+            let heldDice = newDice.filter(d => d.state === 'held');
 
-            // If mid-turn, validate and lock held dice
             if (hasActiveDice) {
                 let score = getValidScore(heldDice.map(d=>d.value));
                 if (score === 0) {
-                    showToast("⚠️ Invalid dice combination selected!");
+                    showToast("⚠️ Invalid dice combination selected!"); // Local only
                     return;
                 }
-                turnScore += score;
+                newTurnScore += score;
                 heldDice.forEach(d => d.state = 'locked');
             }
 
             // Hot Dice Check
-            if (dice.every(d => d.state === 'locked')) {
-                dice.forEach(d => d.state = 'unrolled');
-                showToast("🔥 HOT DICE! Keep rolling! 🔥", 2000);
+            if (newDice.every(d => d.state === 'locked')) {
+                newDice.forEach(d => d.state = 'unrolled');
+                await updateGameState({ toast: { msg: "🔥 HOT DICE! Keep rolling! 🔥", ts: Date.now() } });
             }
 
             // Prepare dice to roll
-            let diceToRoll = dice.filter(d => d.state === 'unrolled' || d.state === 'rolled');
-            isAnimating = true;
+            let diceToRoll = newDice.filter(d => d.state === 'unrolled' || d.state === 'rolled');
             
             diceToRoll.forEach(d => {
                 d.value = Math.floor(Math.random() * 6) + 1;
@@ -418,122 +506,134 @@
                 d.rolling = true;
             });
             
-            updateUI();
+            // Sync start of roll
+            await updateGameState({ dice: newDice, turnScore: newTurnScore });
 
-            // Wait for animation, then evaluate roll
-            setTimeout(() => {
+            // Only the roller handles the resolution
+            setTimeout(async () => {
                 diceToRoll.forEach(d => d.rolling = false);
-                isAnimating = false;
-
                 let newVals = diceToRoll.map(d => d.value);
+                
                 if (!hasAnyScore(newVals)) {
-                    showToast("💥 You Bombed! You lost your turn points.", 2500);
-                    turnScore = 0;
-                    dice.forEach(d => {
-                        if (d.state === 'rolled') d.state = 'locked'; // Visually lock the farkle
+                    // You Bombed
+                    newDice.forEach(d => { if (d.state === 'rolled') d.state = 'locked'; });
+                    await updateGameState({ 
+                        dice: newDice, 
+                        toast: { msg: "💥 You Bombed! You lost your turn points.", ts: Date.now() } 
                     });
-                    updateUI();
-                    setTimeout(nextTurn, 2800);
+                    
+                    setTimeout(async () => { await nextTurn(); }, 2800);
                 } else {
-                    updateUI();
+                    // Safe
+                    await updateGameState({ dice: newDice });
                 }
-            }, 450); // Matches CSS animation duration slightly padded
+            }, 450);
         }
 
-        function handleBank() {
-            if (isAnimating || btnBank.disabled) return;
+        window.handleBank = async function() {
+            if (!localState || localState.dice.some(d => d.rolling) || btnBank.disabled) return;
 
-            let heldDice = dice.filter(d => d.state === 'held');
+            let heldDice = localState.dice.filter(d => d.state === 'held');
             let scoreToAdd = getValidScore(heldDice.map(d=>d.value));
-            
-            if (scoreToAdd === 0) return; // Should be caught by button disabled state
+            if (scoreToAdd === 0) return; 
 
-            turnScore += scoreToAdd;
-            players[currentPlayerIndex].score += turnScore;
+            let finalTurnScore = localState.turnScore + scoreToAdd;
+            let newPlayers = [...localState.players];
+            newPlayers[localState.currentPlayerIndex].score += finalTurnScore;
             
-            updateUI();
-
-            if (players[currentPlayerIndex].score >= WINNING_SCORE) {
-                showToast(`🏆 ${players[currentPlayerIndex].name} WINS! 🏆`, 0);
-                isAnimating = true; // Stop interactions
-                setTimeout(initGame, 6000);
+            if (newPlayers[localState.currentPlayerIndex].score >= WINNING_SCORE) {
+                await updateGameState({ 
+                    players: newPlayers, 
+                    turnScore: finalTurnScore,
+                    toast: { msg: `🏆 ${newPlayers[localState.currentPlayerIndex].name} WINS! 🏆`, ts: Date.now() }
+                });
+                setTimeout(async () => { await window.resetGame(); }, 6000);
                 return;
             }
 
-            showToast(`💰 Banked ${turnScore} points!`, 1500);
-            setTimeout(nextTurn, 1500);
-        }
-
-        function nextTurn() {
-            currentPlayerIndex = (currentPlayerIndex + 1) % players.length;
-            turnScore = 0;
-            dice.forEach(d => {
-                d.state = 'unrolled';
-                d.rolling = false;
+            await updateGameState({
+                players: newPlayers,
+                toast: { msg: `💰 Banked ${finalTurnScore} points!`, ts: Date.now() }
             });
-            isAnimating = false;
-            updateUI();
-            showTurnAnnouncement(players[currentPlayerIndex].name);
+            
+            setTimeout(async () => { await nextTurn(); }, 1500);
         }
 
-        function initGame() {
-            players.forEach(p => p.score = 0);
-            currentPlayerIndex = 0;
-            turnScore = 0;
-            dice.forEach(d => d.state = 'unrolled');
-            isAnimating = false;
-            document.getElementById('toast').classList.add('-translate-y-[150%]', 'opacity-0');
-            updateUI();
-            showToast("Game Started! First to 10,000 wins.", 2000);
-            setTimeout(() => {
-                showTurnAnnouncement(players[currentPlayerIndex].name);
-            }, 1000);
+        async function nextTurn() {
+            if (!localState || localState.players.length === 0) return;
+            let nextIndex = (localState.currentPlayerIndex + 1) % localState.players.length;
+            let newDice = localState.dice.map(d => ({...d, state: 'unrolled', rolling: false}));
+            
+            await updateGameState({
+                currentPlayerIndex: nextIndex,
+                turnScore: 0,
+                dice: newDice
+            });
         }
 
-        function addPlayer() {
+        window.resetGame = async function() {
+            if (!localState) return;
+            let newPlayers = localState.players.map(p => ({...p, score: 0}));
+            let newDice = localState.dice.map(d => ({...d, state: 'unrolled', rolling: false}));
+            
+            await updateGameState({
+                players: newPlayers,
+                currentPlayerIndex: 0,
+                turnScore: 0,
+                dice: newDice,
+                toast: { msg: "Game Started! First to 10,000 wins.", ts: Date.now() }
+            });
+        }
+
+        window.addPlayer = async function() {
             const input = document.getElementById('new-player-name');
             const name = input.value.trim();
-            if (name) {
-                players.push({ name: name, score: 0 });
+            if (name && localState) {
+                let newPlayers = [...localState.players, { name: name, score: 0 }];
+                await updateGameState({ 
+                    players: newPlayers,
+                    toast: { msg: `${name} joined the game!`, ts: Date.now() }
+                });
                 input.value = '';
-                updateUI();
-                showToast(`${name} joined the game!`, 1500);
             }
         }
 
-        function removePlayer(index) {
-            if (players.length <= 1) {
-                showToast("You need at least one player!", 2000);
+        window.removePlayer = async function(index) {
+            if (!localState) return;
+            if (localState.players.length <= 1) {
+                showToast("You need at least one player!", 2000); // Local only
                 return;
             }
             
-            const removedName = players[index].name;
-            const wasActivePlayer = (index === currentPlayerIndex);
-
-            players.splice(index, 1);
+            let newPlayers = [...localState.players];
+            const removedName = newPlayers[index].name;
+            const wasActivePlayer = (index === localState.currentPlayerIndex);
+            
+            newPlayers.splice(index, 1);
+            
+            let newIndex = localState.currentPlayerIndex;
+            let newTurnScore = localState.turnScore;
+            let newDice = [...localState.dice];
 
             if (wasActivePlayer) {
-                // Keep the index clamped to the new array length and restart turn state
-                currentPlayerIndex = currentPlayerIndex % players.length;
-                turnScore = 0;
-                dice.forEach(d => {
-                    d.state = 'unrolled';
-                    d.rolling = false;
-                });
-                isAnimating = false;
-                setTimeout(() => showTurnAnnouncement(players[currentPlayerIndex].name), 1500);
-            } else if (index < currentPlayerIndex) {
-                // If a player above the current one was removed, shift index back 
-                // so the active player doesn't accidentally get skipped
-                currentPlayerIndex--;
+                newIndex = newIndex % newPlayers.length;
+                newTurnScore = 0;
+                newDice = newDice.map(d => ({...d, state: 'unrolled', rolling: false}));
+            } else if (index < localState.currentPlayerIndex) {
+                newIndex--;
             }
 
-            updateUI();
-            showToast(`Removed ${removedName}`, 1500);
+            await updateGameState({
+                players: newPlayers,
+                currentPlayerIndex: newIndex,
+                turnScore: newTurnScore,
+                dice: newDice,
+                toast: { msg: `Removed ${removedName}`, ts: Date.now() }
+            });
         }
 
-        // Start Game
-        initGame();
+        // Start Firebase Auth & Sync flow
+        initGameSession();
     </script>
 </body>
 </html>
