@@ -103,6 +103,28 @@
         <h2 class="text-xl font-bold text-emerald-300 tracking-widest uppercase">Connecting to Game...</h2>
     </div>
 
+    <!-- Firebase Warning Screen -->
+    <div id="firebase-warning" class="fixed inset-0 bg-gray-950 z-[110] hidden flex-col items-center justify-center p-4 text-center">
+        <div class="bg-gray-900 p-8 rounded-3xl border border-red-500 max-w-xl shadow-[0_0_40px_rgba(239,68,68,0.3)]">
+            <h2 class="text-3xl md:text-4xl font-black text-red-500 mb-4 uppercase tracking-widest">Setup Required</h2>
+            <p class="text-gray-300 text-lg mb-6 leading-relaxed">
+                This multiplayer game requires a valid <strong>Firebase configuration</strong> to synchronize gameplay between users in real-time.
+            </p>
+            <div class="bg-black/50 p-4 rounded-xl border border-gray-700 text-left mb-6 overflow-x-auto">
+                <code class="text-emerald-400 text-sm font-mono whitespace-pre">
+// Add your config in the code:
+const firebaseConfig = {
+  apiKey: "...",
+  authDomain: "...",
+  projectId: "...",
+  // ...
+};
+                </code>
+            </div>
+            <p class="text-gray-400 text-sm font-medium">Please host this game with the proper environment variables or manually inject your Firebase config into the source code.</p>
+        </div>
+    </div>
+
     <!-- Toast Notification -->
     <div id="toast" class="fixed top-6 left-1/2 transform -translate-x-1/2 -translate-y-[150%] opacity-0 transition-all duration-300 z-50 bg-gray-900 text-emerald-300 px-8 py-4 rounded-2xl shadow-2xl font-bold border border-emerald-700 pointer-events-none text-center min-w-[280px] text-lg">
         Message
@@ -194,13 +216,30 @@
 
         // Firebase Configuration & Initialization
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'dice-multiplayer-app';
-        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
+        let firebaseConfig = {};
+        let isConfigValid = false;
 
-        // Firestore Path Requirements
-        const gameStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'gameState', 'default');
+        try {
+            if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                firebaseConfig = typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config;
+                // Basic validation to ensure we have a functional config object
+                if (firebaseConfig && Object.keys(firebaseConfig).length > 0 && firebaseConfig.projectId) {
+                    isConfigValid = true;
+                }
+            }
+        } catch(e) {
+            console.warn("Could not parse __firebase_config", e);
+        }
+
+        let app, auth, db, gameStateRef;
+        
+        if (isConfigValid) {
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+            // Firestore Path Requirements
+            gameStateRef = doc(db, 'artifacts', appId, 'public', 'data', 'gameState', 'default');
+        }
 
         // Game State Variables
         const WINNING_SCORE = 10000;
@@ -232,6 +271,24 @@
 
         // Initialize Authentication & Sync
         async function initGameSession() {
+            const firebaseWarning = document.getElementById('firebase-warning');
+
+            if (!isConfigValid) {
+                loadingOverlay.style.display = 'none';
+                firebaseWarning.classList.remove('hidden');
+                firebaseWarning.classList.add('flex');
+                return; // Stop initialization entirely
+            }
+
+            // Fallback timeout in case Firebase connection hangs indefinitely due to network or rules
+            const connectionTimeout = setTimeout(() => {
+                loadingOverlay.innerHTML = `
+                    <div class="text-center p-8 bg-gray-900 rounded-2xl border border-red-500 mx-4">
+                        <h2 class="text-2xl font-bold text-red-500 mb-2 uppercase">Connection Timeout</h2>
+                        <p class="text-gray-300">Could not connect to the database. Check your network or Firebase rules.</p>
+                    </div>`;
+            }, 10000);
+
             try {
                 if (typeof __initial_auth_token !== 'undefined') {
                     await signInWithCustomToken(auth, __initial_auth_token);
@@ -240,6 +297,7 @@
                 }
                 
                 onSnapshot(gameStateRef, (docSnap) => {
+                    clearTimeout(connectionTimeout);
                     loadingOverlay.style.opacity = '0';
                     setTimeout(() => loadingOverlay.style.display = 'none', 500);
 
