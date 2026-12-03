@@ -44,8 +44,11 @@
       <p class="text-xs text-slate-400">10,000 Goal • 650 Min to Bank</p>
     </div>
 
-    <!-- Online Multiplayer Controls -->
+    <!-- Online Multiplayer & Sound Controls -->
     <div class="flex flex-wrap items-center gap-2">
+      <button id="muteBtn" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 rounded-lg transition" title="Toggle Sound">
+        🔊 Sound
+      </button>
       <span id="connStatus" class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-400">Local Mode</span>
       <button id="copyLinkBtn" class="hidden text-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold px-2.5 py-1.5 rounded-lg transition">
         Copy Invite Link
@@ -148,6 +151,73 @@
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
 
+    // Web Audio API Synthesized Dice Roll Sound
+    let audioCtx = null;
+    let soundEnabled = true;
+
+    function playDiceRollSound() {
+      if (!soundEnabled) return;
+      try {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+
+        const now = audioCtx.currentTime;
+        // Simulate 7 rapid, decaying dice bounces on a tabletop
+        const hitTimes = [0, 0.045, 0.095, 0.15, 0.215, 0.29, 0.375];
+
+        hitTimes.forEach((offset, idx) => {
+          const t = now + offset;
+          const intensity = Math.pow(0.76, idx);
+
+          // Short filtered noise burst for sharp click/clatter
+          const bufferSize = Math.floor(audioCtx.sampleRate * 0.035);
+          const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+          const data = noiseBuffer.getChannelData(0);
+          for (let i = 0; i < bufferSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.25));
+          }
+
+          const noise = audioCtx.createBufferSource();
+          noise.buffer = noiseBuffer;
+
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = "bandpass";
+          filter.frequency.setValueAtTime(950 + Math.random() * 700, t);
+          filter.Q.setValueAtTime(2.2, t);
+
+          const gain = audioCtx.createGain();
+          gain.gain.setValueAtTime(0.45 * intensity, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
+
+          noise.connect(filter);
+          filter.connect(gain);
+          gain.connect(audioCtx.destination);
+          noise.start(t);
+
+          // Subtle low-mid wooden resonance thud
+          const osc = audioCtx.createOscillator();
+          const oscGain = audioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(220 + Math.random() * 90, t);
+          osc.frequency.exponentialRampToValueAtTime(85, t + 0.03);
+
+          oscGain.gain.setValueAtTime(0.22 * intensity, t);
+          oscGain.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
+
+          osc.connect(oscGain);
+          oscGain.connect(audioCtx.destination);
+          osc.start(t);
+          osc.stop(t + 0.032);
+        });
+      } catch (e) {
+        console.warn("Audio playback skipped:", e);
+      }
+    }
+
     // 3x3 Pip Layouts for Die Faces 1-6 (indices 0..8)
     const PIP_PATTERNS = {
       1: [4],
@@ -193,6 +263,12 @@
     let isRemoteUpdate = false;
 
     const $ = (id) => document.getElementById(id);
+
+    // Mute / Unmute Toggle
+    $("muteBtn").onclick = () => {
+      soundEnabled = !soundEnabled;
+      $("muteBtn").textContent = soundEnabled ? "🔊 Sound" : "🔇 Muted";
+    };
 
     // Scoring Engine
     function calculateScore(values) {
@@ -396,6 +472,9 @@
         }
       }
 
+      // Play dice roll sound effect
+      playDiceRollSound();
+
       const rolledIndices = [];
       for (let i = 0; i < 6; i++) {
         if (!state.locked[i]) {
@@ -499,7 +578,6 @@
         $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-emerald-900/60 text-emerald-300";
         $("copyLinkBtn").classList.remove("hidden");
 
-        // Update browser URL so refreshing or sharing keeps the room code
         const url = new URL(window.location.href);
         url.searchParams.set("room", code);
         window.history.replaceState({}, "", url);
