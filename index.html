@@ -134,10 +134,10 @@
     </div>
   </footer>
 
-  <!-- Firebase & Game Logic -->
+  <!-- Firebase & Game Logic (Using verified v11.6.0 CDN) -->
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
-    import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+    import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyDsaxydueljtB18_jmetN041PkL6x8s9VI",
@@ -148,12 +148,17 @@
       appId: "1:674387413549:web:125ab1952d20a4e57f86a4"
     };
 
-    const app = initializeApp(firebaseConfig);
-    const db = getFirestore(app);
+    let db = null;
+    try {
+      const app = initializeApp(firebaseConfig);
+      db = getFirestore(app);
+    } catch (initErr) {
+      console.error("Firebase init failed:", initErr);
+    }
 
     const $ = (id) => document.getElementById(id);
 
-    // Web Audio API Synthesized Dice Roll Sound (No external audio files needed)
+    // Web Audio API Synthesized Dice Roll Sound
     let soundEnabled = true;
     let audioCtx = null;
 
@@ -168,17 +173,14 @@
         }
 
         const now = audioCtx.currentTime;
-        // Simulate 10–14 cascading wooden/plastic table clacks
         const clackCount = Math.min(14, Math.max(8, diceCount * 2 + 2));
 
         for (let i = 0; i < clackCount; i++) {
           const progress = i / clackCount;
-          // Rapid rattle at first, slowing down as dice settle
           const offset = progress * progress * 0.42 + i * 0.012;
           const time = now + offset;
           const volume = (1 - progress * 0.65) * 0.32;
 
-          // Short filtered noise burst for physical impact
           const bufferSize = Math.floor(audioCtx.sampleRate * 0.025);
           const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
           const data = noiseBuffer.getChannelData(0);
@@ -213,7 +215,7 @@
       $("soundToggleBtn").textContent = soundEnabled ? "🔊 Sound On" : "🔇 Muted";
     };
 
-    // 3x3 Pip Layouts for Die Faces 1-6 (indices 0..8)
+    // 3x3 Pip Layouts for Die Faces 1-6
     const PIP_PATTERNS = {
       1: [4],
       2: [2, 6],
@@ -322,7 +324,7 @@
     // Sync to Firestore if connected
     async function syncState() {
       render();
-      if (!roomId || isRemoteUpdate) return;
+      if (!roomId || isRemoteUpdate || !db) return;
       try {
         await setDoc(doc(db, "dice_rooms", roomId), state);
       } catch (err) {
@@ -467,7 +469,6 @@
         }
       }
 
-      // Play dice rattle scaled to how many dice were rolled
       playDiceRollSound(rolledIndices.length);
 
       state.hasRolled = true;
@@ -491,14 +492,4 @@
     };
 
     // Bank Action
-    $("bankBtn").onclick = () => {
-      const selectedValues = state.dice.filter((_, i) => state.selected[i]);
-      const selEval = calculateScore(selectedValues);
-      if (!selEval.valid) return;
-
-      const totalEarned = state.turnScore + selEval.score;
-      const player = state.players[state.currentPlayerIndex];
-      if (!player.onBoard && totalEarned < 650) return;
-
-      player.onBoard = true;
- 
+    $("bankBtn").onclick =
