@@ -44,11 +44,8 @@
       <p class="text-xs text-slate-400">10,000 Goal • 650 Min to Bank</p>
     </div>
 
-    <!-- Online Multiplayer & Sound Controls -->
+    <!-- Online Multiplayer Controls -->
     <div class="flex flex-wrap items-center gap-2">
-      <button id="soundToggleBtn" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 px-2.5 py-1.5 rounded-lg transition" title="Toggle Sound">
-        🔊 Sound On
-      </button>
       <span id="connStatus" class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-400">Local Mode</span>
       <button id="copyLinkBtn" class="hidden text-xs bg-sky-600 hover:bg-sky-500 text-white font-semibold px-2.5 py-1.5 rounded-lg transition">
         Copy Invite Link
@@ -134,10 +131,10 @@
     </div>
   </footer>
 
-  <!-- Firebase & Game Logic (Using verified v11.6.0 CDN) -->
+  <!-- Firebase & Game Logic -->
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
-    import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+    import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyDsaxydueljtB18_jmetN041PkL6x8s9VI",
@@ -148,74 +145,10 @@
       appId: "1:674387413549:web:125ab1952d20a4e57f86a4"
     };
 
-    let db = null;
-    try {
-      const app = initializeApp(firebaseConfig);
-      db = getFirestore(app);
-    } catch (initErr) {
-      console.error("Firebase init failed:", initErr);
-    }
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
 
-    const $ = (id) => document.getElementById(id);
-
-    // Web Audio API Synthesized Dice Roll Sound
-    let soundEnabled = true;
-    let audioCtx = null;
-
-    function playDiceRollSound(diceCount = 6) {
-      if (!soundEnabled) return;
-      try {
-        if (!audioCtx) {
-          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        }
-        if (audioCtx.state === "suspended") {
-          audioCtx.resume();
-        }
-
-        const now = audioCtx.currentTime;
-        const clackCount = Math.min(14, Math.max(8, diceCount * 2 + 2));
-
-        for (let i = 0; i < clackCount; i++) {
-          const progress = i / clackCount;
-          const offset = progress * progress * 0.42 + i * 0.012;
-          const time = now + offset;
-          const volume = (1 - progress * 0.65) * 0.32;
-
-          const bufferSize = Math.floor(audioCtx.sampleRate * 0.025);
-          const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
-          const data = noiseBuffer.getChannelData(0);
-          for (let j = 0; j < bufferSize; j++) {
-            data[j] = (Math.random() * 2 - 1) * Math.exp(-j / (bufferSize * 0.35));
-          }
-
-          const noise = audioCtx.createBufferSource();
-          noise.buffer = noiseBuffer;
-
-          const filter = audioCtx.createBiquadFilter();
-          filter.type = "bandpass";
-          filter.frequency.setValueAtTime(900 + Math.random() * 900, time);
-          filter.Q.setValueAtTime(3.2, time);
-
-          const gain = audioCtx.createGain();
-          gain.gain.setValueAtTime(volume, time);
-          gain.gain.exponentialRampToValueAtTime(0.001, time + 0.025);
-
-          noise.connect(filter);
-          filter.connect(gain);
-          gain.connect(audioCtx.destination);
-          noise.start(time);
-        }
-      } catch (e) {
-        console.warn("Audio playback skipped:", e);
-      }
-    }
-
-    $("soundToggleBtn").onclick = () => {
-      soundEnabled = !soundEnabled;
-      $("soundToggleBtn").textContent = soundEnabled ? "🔊 Sound On" : "🔇 Muted";
-    };
-
-    // 3x3 Pip Layouts for Die Faces 1-6
+    // 3x3 Pip Layouts for Die Faces 1-6 (indices 0..8)
     const PIP_PATTERNS = {
       1: [4],
       2: [2, 6],
@@ -258,6 +191,8 @@
     let roomId = null;
     let unsubscribeRoom = null;
     let isRemoteUpdate = false;
+
+    const $ = (id) => document.getElementById(id);
 
     // Scoring Engine
     function calculateScore(values) {
@@ -324,7 +259,7 @@
     // Sync to Firestore if connected
     async function syncState() {
       render();
-      if (!roomId || isRemoteUpdate || !db) return;
+      if (!roomId || isRemoteUpdate) return;
       try {
         await setDoc(doc(db, "dice_rooms", roomId), state);
       } catch (err) {
@@ -469,8 +404,6 @@
         }
       }
 
-      playDiceRollSound(rolledIndices.length);
-
       state.hasRolled = true;
       const availableDice = rolledIndices.map((i) => state.dice[i]);
 
@@ -492,4 +425,133 @@
     };
 
     // Bank Action
-    $("bankBtn").onclick =
+    $("bankBtn").onclick = () => {
+      const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+      const selEval = calculateScore(selectedValues);
+      if (!selEval.valid) return;
+
+      const totalEarned = state.turnScore + selEval.score;
+      const player = state.players[state.currentPlayerIndex];
+      if (!player.onBoard && totalEarned < 650) return;
+
+      player.onBoard = true;
+      player.score += totalEarned;
+
+      if (player.score >= 10000) {
+        resetTurnState(`🏆 ${player.name} wins with ${player.score.toLocaleString()} points!`);
+        showTurnAlert(`${player.name} Wins!`);
+        syncState();
+        return;
+      }
+
+      advanceTurn(`${player.name} banked ${totalEarned}! ${state.players[(state.currentPlayerIndex + 1) % state.players.length].name}'s turn.`);
+      syncState();
+    };
+
+    // Add Player
+    $("addPlayerBtn").onclick = () => {
+      const name = $("newPlayerInput").value.trim();
+      if (!name) return;
+      state.players.push({ name, score: 0, onBoard: false });
+      $("newPlayerInput").value = "";
+      syncState();
+    };
+
+    // Reset Scores
+    $("resetGameBtn").onclick = () => {
+      state.players.forEach((p) => {
+        p.score = 0;
+        p.onBoard = false;
+      });
+      state.currentPlayerIndex = 0;
+      resetTurnState(`${state.players[0].name}'s turn — roll the dice!`);
+      syncState();
+    };
+
+    // Online Room Connection
+    async function connectToRoom(code, isHost) {
+      $("connStatus").textContent = "Connecting...";
+      $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-amber-900/60 text-amber-300";
+
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Connection timed out. Make sure Cloud Firestore is created and Rules allow read/write.")), 8000)
+      );
+
+      try {
+        const roomRef = doc(db, "dice_rooms", code);
+
+        if (isHost) {
+          await Promise.race([setDoc(roomRef, state), timeout]);
+        } else {
+          const snap = await Promise.race([getDoc(roomRef), timeout]);
+          if (!snap.exists()) {
+            throw new Error(`Room "${code}" not found.`);
+          }
+          isRemoteUpdate = true;
+          state = snap.data();
+          isRemoteUpdate = false;
+        }
+
+        if (unsubscribeRoom) unsubscribeRoom();
+        roomId = code;
+        $("roomCodeInput").value = code;
+        $("connStatus").textContent = `Room: ${code}`;
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-emerald-900/60 text-emerald-300";
+        $("copyLinkBtn").classList.remove("hidden");
+
+        // Update browser URL so refreshing or sharing keeps the room code
+        const url = new URL(window.location.href);
+        url.searchParams.set("room", code);
+        window.history.replaceState({}, "", url);
+
+        unsubscribeRoom = onSnapshot(roomRef, (docSnap) => {
+          if (!docSnap.exists()) return;
+          isRemoteUpdate = true;
+          state = docSnap.data();
+          render();
+          isRemoteUpdate = false;
+        });
+
+        render();
+      } catch (err) {
+        console.error(err);
+        $("connStatus").textContent = err.message.includes("timed out") ? "Timed Out" : "Failed";
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+        alert(err.message);
+      }
+    }
+
+    $("createRoomBtn").onclick = () => {
+      const code = Math.random().toString(36).substring(2, 6).toUpperCase();
+      connectToRoom(code, true);
+    };
+
+    $("joinRoomBtn").onclick = () => {
+      const code = $("roomCodeInput").value.trim().toUpperCase();
+      if (!code) return;
+      connectToRoom(code, false);
+    };
+
+    $("copyLinkBtn").onclick = async () => {
+      if (!roomId) return;
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${roomId}`;
+      try {
+        await navigator.clipboard.writeText(inviteUrl);
+        $("copyLinkBtn").textContent = "Copied!";
+        setTimeout(() => ($("copyLinkBtn").textContent = "Copy Invite Link"), 2000);
+      } catch {
+        prompt("Copy this invite link:", inviteUrl);
+      }
+    };
+
+    // Auto-join if ?room=XXXX is in the URL
+    const urlParams = new URLSearchParams(window.location.search);
+    const autoRoom = urlParams.get("room");
+    if (autoRoom) {
+      connectToRoom(autoRoom.trim().toUpperCase(), false);
+    } else {
+      render();
+    }
+  </script>
+</body>
+</html>
