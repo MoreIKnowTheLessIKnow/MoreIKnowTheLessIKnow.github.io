@@ -30,9 +30,9 @@
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col justify-between select-none">
 
-  <!-- Center-Screen Turn Alert -->
+  <!-- Center-Screen Turn Alert (200% Size) -->
   <div id="turnAlert" class="hidden fixed inset-0 pointer-events-none flex items-center justify-center z-50">
-    <div id="turnAlertBox" class="turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-5 py-2.5 rounded-xl shadow-2xl text-sm sm:text-base border-2 border-amber-300">
+    <div id="turnAlertBox" class="turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-10 py-5 rounded-2xl shadow-2xl text-[1.75rem] sm:text-[2rem] border-4 border-amber-300">
       Shayne's Turn
     </div>
   </div>
@@ -148,8 +148,13 @@
       appId: "1:674387413549:web:125ab1952d20a4e57f86a4"
     };
 
-    const app = initializeApp(firebaseConfig);
-    const db = getFirestore(app);
+    let db = null;
+    try {
+      const app = initializeApp(firebaseConfig);
+      db = getFirestore(app);
+    } catch (initErr) {
+      console.error("Firebase initialization failed:", initErr);
+    }
 
     // Pre-generate an in-memory WAV Blob URL for rock-solid mobile HTML5 <audio> playback
     let soundEnabled = true;
@@ -162,7 +167,6 @@
       const numSamples = Math.floor(sampleRate * duration);
       const samples = new Float32Array(numSamples);
 
-      // 8 rapid decaying dice taps/clacks
       const hits = [0.0, 0.045, 0.095, 0.15, 0.21, 0.275, 0.345, 0.415];
       hits.forEach((hitSec, idx) => {
         const startSample = Math.floor(hitSec * sampleRate);
@@ -178,7 +182,6 @@
         }
       });
 
-      // Encode 16-bit PCM WAV
       const buffer = new ArrayBuffer(44 + numSamples * 2);
       const view = new DataView(buffer);
       const writeStr = (offset, str) => {
@@ -228,7 +231,6 @@
       if (!soundEnabled) return;
       unlockAudio();
 
-      // Primary: HTML5 Audio element (uses Media Volume, bypasses mobile silent switches)
       try {
         const snd = new Audio(diceWavUrl);
         snd.volume = 1.0;
@@ -306,7 +308,7 @@
 
     const $ = (id) => document.getElementById(id);
 
-    // Mute / Unmute Toggle (plays a test roll when unmuting)
+    // Mute / Unmute Toggle
     $("muteBtn").onclick = () => {
       soundEnabled = !soundEnabled;
       $("muteBtn").textContent = soundEnabled ? "🔊 Sound" : "🔇 Muted";
@@ -368,8 +370,8 @@
       const wrap = $("turnAlert");
       box.textContent = text;
       box.className = isBomb
-        ? "turn-toast bg-rose-600 text-white font-black tracking-wide uppercase px-5 py-2.5 rounded-xl shadow-2xl text-sm sm:text-base border-2 border-rose-300"
-        : "turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-5 py-2.5 rounded-xl shadow-2xl text-sm sm:text-base border-2 border-amber-300";
+        ? "turn-toast bg-rose-600 text-white font-black tracking-wide uppercase px-10 py-5 rounded-2xl shadow-2xl text-[1.75rem] sm:text-[2rem] border-4 border-rose-300"
+        : "turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-10 py-5 rounded-2xl shadow-2xl text-[1.75rem] sm:text-[2rem] border-4 border-amber-300";
       wrap.classList.remove("hidden");
       clearTimeout(alertTimer);
       alertTimer = setTimeout(() => wrap.classList.add("hidden"), 1600);
@@ -378,21 +380,29 @@
     // Sync to Firestore if connected
     async function syncState() {
       render();
-      if (!roomId || isRemoteUpdate) return;
+      if (!roomId || isRemoteUpdate || !db) return;
       try {
         await setDoc(doc(db, "dice_rooms", roomId), state);
       } catch (err) {
         console.error("Firestore sync error:", err);
-        $("connStatus").textContent = "Sync Error";
+        const code = err?.code || "Sync Error";
+        $("connStatus").textContent = code === "permission-denied" ? "Rules Blocked" : `Err: ${code}`;
         $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
       }
     }
 
     // Render UI
     function render() {
-      const activePlayer = state.players[state.currentPlayerIndex] || state.players[0];
+      if (!Array.isArray(state.players) || !state.players.length) {
+        state.players = [{ name: "Shayne", score: 0, onBoard: false }];
+      }
+      if (state.currentPlayerIndex >= state.players.length) {
+        state.currentPlayerIndex = 0;
+      }
+
+      const activePlayer = state.players[state.currentPlayerIndex];
       $("activePlayerLabel").textContent = activePlayer.name;
-      $("statusBanner").textContent = state.message;
+      $("statusBanner").textContent = state.message || "Roll the dice to start your turn!";
       $("statusBanner").className = state.bombed
         ? "min-h-[28px] text-center text-base font-black text-rose-400"
         : "min-h-[28px] text-center text-sm font-semibold text-slate-300";
@@ -423,7 +433,7 @@
                 : ""
             }
           </div>
-          <div class="text-2xl font-black mt-1">${p.score.toLocaleString()}</div>
+          <div class="text-2xl font-black mt-1">${(p.score || 0).toLocaleString()}</div>
           <div class="text-[11px] mt-0.5 ${p.onBoard ? "text-emerald-400" : "text-slate-500"}">
             ${p.onBoard ? "On Board" : "Needs 650 to open"}
           </div>
@@ -499,4 +509,196 @@
 
     // Roll Action
     $("rollBtn").onclick = () => {
-    
+      if (state.hasRolled) {
+        const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+        const selEval = calculateScore(selectedValues);
+        if (!selEval.valid) return;
+        state.turnScore += selEval.score;
+        for (let i = 0; i < 6; i++) {
+          if (state.selected[i]) {
+            state.locked[i] = true;
+            state.selected[i] = false;
+          }
+        }
+        if (state.locked.every(Boolean)) {
+          state.locked = [false, false, false, false, false, false];
+        }
+      }
+
+      playDiceRollSound();
+
+      const rolledIndices = [];
+      for (let i = 0; i < 6; i++) {
+        if (!state.locked[i]) {
+          state.dice[i] = Math.floor(Math.random() * 6) + 1;
+          rolledIndices.push(i);
+        }
+      }
+
+      state.hasRolled = true;
+      const availableDice = rolledIndices.map((i) => state.dice[i]);
+
+      if (!hasAnyScoringDice(availableDice)) {
+        state.bombed = true;
+        state.turnScore = 0;
+        state.message = "💥 You Bombed! No scoring dice.";
+        showTurnAlert("You Bombed!", true);
+        syncState();
+        setTimeout(() => {
+          advanceTurn(`${state.players[state.currentPlayerIndex].name}'s turn!`);
+          syncState();
+        }, 1700);
+        return;
+      }
+
+      state.message = "Select scoring dice, then Roll Again or Bank Points.";
+      syncState();
+    };
+
+    // Bank Action
+    $("bankBtn").onclick = () => {
+      const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+      const selEval = calculateScore(selectedValues);
+      if (!selEval.valid) return;
+
+      const totalEarned = state.turnScore + selEval.score;
+      const player = state.players[state.currentPlayerIndex];
+      if (!player.onBoard && totalEarned < 650) return;
+
+      player.onBoard = true;
+      player.score += totalEarned;
+
+      if (player.score >= 10000) {
+        resetTurnState(`🏆 ${player.name} wins with ${player.score.toLocaleString()} points!`);
+        showTurnAlert(`${player.name} Wins!`);
+        syncState();
+        return;
+      }
+
+      advanceTurn(`${player.name} banked ${totalEarned}! ${state.players[(state.currentPlayerIndex + 1) % state.players.length].name}'s turn.`);
+      syncState();
+    };
+
+    // Add Player
+    $("addPlayerBtn").onclick = () => {
+      const name = $("newPlayerInput").value.trim();
+      if (!name) return;
+      state.players.push({ name, score: 0, onBoard: false });
+      $("newPlayerInput").value = "";
+      syncState();
+    };
+
+    // Reset Scores
+    $("resetGameBtn").onclick = () => {
+      state.players.forEach((p) => {
+        p.score = 0;
+        p.onBoard = false;
+      });
+      state.currentPlayerIndex = 0;
+      resetTurnState(`${state.players[0].name}'s turn — roll the dice!`);
+      syncState();
+    };
+
+    // Online Room Connection
+    async function connectToRoom(code, isHost) {
+      if (!db) {
+        alert("Firestore is unavailable right now. You can still play in Local Mode.");
+        return;
+      }
+
+      $("connStatus").textContent = "Connecting...";
+      $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-amber-900/60 text-amber-300";
+
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Connection timed out. Check your internet or Firestore rules.")), 8000)
+      );
+
+      try {
+        const roomRef = doc(db, "dice_rooms", code);
+
+        if (isHost) {
+          await Promise.race([setDoc(roomRef, state), timeout]);
+        } else {
+          const snap = await Promise.race([getDoc(roomRef), timeout]);
+          if (!snap.exists()) {
+            throw new Error(`Room "${code}" not found.`);
+          }
+          isRemoteUpdate = true;
+          state = { ...state, ...snap.data() };
+          isRemoteUpdate = false;
+        }
+
+        if (unsubscribeRoom) unsubscribeRoom();
+        roomId = code;
+        $("roomCodeInput").value = code;
+        $("connStatus").textContent = `Room: ${code}`;
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-emerald-900/60 text-emerald-300";
+        $("copyLinkBtn").classList.remove("hidden");
+
+        const url = new URL(window.location.href);
+        url.searchParams.set("room", code);
+        window.history.replaceState({}, "", url);
+
+        unsubscribeRoom = onSnapshot(
+          roomRef,
+          (docSnap) => {
+            if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
+            isRemoteUpdate = true;
+            state = { ...state, ...docSnap.data() };
+            render();
+            isRemoteUpdate = false;
+          },
+          (err) => {
+            console.error("Snapshot listener error:", err);
+            $("connStatus").textContent = err.code === "permission-denied" ? "Rules Blocked" : "Disconnected";
+            $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+          }
+        );
+
+        render();
+      } catch (err) {
+        console.error(err);
+        const isPerm = err?.code === "permission-denied" || err?.message?.includes("permissions");
+        $("connStatus").textContent = isPerm ? "Rules Blocked" : err.message.includes("timed out") ? "Timed Out" : "Failed";
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+        alert(isPerm
+          ? "Firebase blocked access (Missing or insufficient permissions). Open Firebase Console > Firestore Database > Rules and allow read, write: if true;"
+          : err.message
+        );
+      }
+    }
+
+    $("createRoomBtn").onclick = () => {
+      const code = Math.random().toString(36).substring(2, 6).toUpperCase();
+      connectToRoom(code, true);
+    };
+
+    $("joinRoomBtn").onclick = () => {
+      const code = $("roomCodeInput").value.trim().toUpperCase();
+      if (!code) return;
+      connectToRoom(code, false);
+    };
+
+    $("copyLinkBtn").onclick = async () => {
+      if (!roomId) return;
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${roomId}`;
+      try {
+        await navigator.clipboard.writeText(inviteUrl);
+        $("copyLinkBtn").textContent = "Copied!";
+        setTimeout(() => ($("copyLinkBtn").textContent = "Copy Invite Link"), 2000);
+      } catch {
+        prompt("Copy this invite link:", inviteUrl);
+      }
+    };
+
+    // Always render local UI immediately before attempting any room auto-join
+    render();
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const autoRoom = urlParams.get("room");
+    if (autoRoom) {
+      connectToRoom(autoRoom.trim().toUpperCase(), false);
+    }
+  </script>
+</body>
+</html>
