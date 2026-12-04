@@ -32,7 +32,7 @@
 
   <!-- Center-Screen Turn Alert -->
   <div id="turnAlert" class="hidden fixed inset-0 pointer-events-none flex items-center justify-center z-50">
-    <div id="turnAlertBox" class="turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-10 py-5 rounded-2xl shadow-2xl text-[1.75rem] sm:text-[2rem] border-4 border-amber-300">
+    <div id="turnAlertBox" class="turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-5 py-2.5 rounded-xl shadow-2xl text-sm sm:text-base border-2 border-amber-300">
       Shayne's Turn
     </div>
   </div>
@@ -195,4 +195,308 @@
       view.setUint32(24, sampleRate, true);
       view.setUint32(28, sampleRate * 2, true);
       view.setUint16(32, 2, true);
-      view.
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, numSamples * 2, true);
+
+      for (let i = 0; i < numSamples; i++) {
+        const clamped = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(44 + i * 2, clamped * 0x7fff, true);
+      }
+
+      const blob = new Blob([buffer], { type: "audio/wav" });
+      return URL.createObjectURL(blob);
+    }
+
+    diceWavUrl = buildDiceRollWavUrl();
+
+    function unlockAudio() {
+      try {
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) audioCtx = new Ctx();
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+      } catch (_) {}
+    }
+
+    window.addEventListener("pointerdown", unlockAudio, { once: true });
+
+    function playDiceRollSound() {
+      if (!soundEnabled) return;
+      unlockAudio();
+
+      // Primary: HTML5 Audio element (uses Media Volume, bypasses mobile silent switches)
+      try {
+        const snd = new Audio(diceWavUrl);
+        snd.volume = 1.0;
+        const p = snd.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => playWebAudioFallback());
+        }
+      } catch (_) {
+        playWebAudioFallback();
+      }
+    }
+
+    function playWebAudioFallback() {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime;
+      [0, 0.05, 0.11, 0.18, 0.26].forEach((offset, idx) => {
+        const t = now + offset;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(320 + idx * 55, t);
+        osc.frequency.exponentialRampToValueAtTime(95, t + 0.04);
+        gain.gain.setValueAtTime(0.6 * Math.pow(0.8, idx), t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(t);
+        osc.stop(t + 0.042);
+      });
+    }
+
+    // 3x3 Pip Layouts for Die Faces 1-6 (indices 0..8)
+    const PIP_PATTERNS = {
+      1: [4],
+      2: [2, 6],
+      3: [2, 4, 6],
+      4: [0, 2, 6, 8],
+      5: [0, 2, 4, 6, 8],
+      6: [0, 2, 3, 5, 6, 8]
+    };
+
+    function createDiePipsHTML(value, isLocked) {
+      const activePositions = PIP_PATTERNS[value] || [];
+      let cells = "";
+      for (let pos = 0; pos < 9; pos++) {
+        if (activePositions.includes(pos)) {
+          const pipColor = value === 1 && !isLocked ? "text-rose-500" : "";
+          cells += `<span class="pip ${pipColor}"></span>`;
+        } else {
+          cells += `<span></span>`;
+        }
+      }
+      return `<div class="grid grid-cols-3 grid-rows-3 w-full h-full p-2.5 sm:p-3">${cells}</div>`;
+    }
+
+    // Game State
+    let state = {
+      players: [
+        { name: "Shayne", score: 0, onBoard: false },
+        { name: "Mawmaw", score: 0, onBoard: false }
+      ],
+      currentPlayerIndex: 0,
+      turnScore: 0,
+      dice: [1, 2, 3, 4, 5, 6],
+      locked: [false, false, false, false, false, false],
+      selected: [false, false, false, false, false, false],
+      hasRolled: false,
+      bombed: false,
+      message: "Roll the dice to start your turn!"
+    };
+
+    let roomId = null;
+    let unsubscribeRoom = null;
+    let isRemoteUpdate = false;
+
+    const $ = (id) => document.getElementById(id);
+
+    // Mute / Unmute Toggle (plays a test roll when unmuting)
+    $("muteBtn").onclick = () => {
+      soundEnabled = !soundEnabled;
+      $("muteBtn").textContent = soundEnabled ? "🔊 Sound" : "🔇 Muted";
+      if (soundEnabled) playDiceRollSound();
+    };
+
+    // Scoring Engine
+    function calculateScore(values) {
+      if (!values.length) return { score: 0, valid: false };
+      const counts = [0, 0, 0, 0, 0, 0, 0];
+      values.forEach(v => counts[v]++);
+
+      if (values.length === 6 && counts.slice(1).every(c => c === 1)) {
+        return { score: 1500, valid: true };
+      }
+
+      if (values.length === 6 && counts.filter(c => c === 2).length === 3) {
+        return { score: 1500, valid: true };
+      }
+
+      let score = 0;
+      let usedDice = 0;
+
+      for (let face = 1; face <= 6; face++) {
+        const c = counts[face];
+        if (c >= 3) {
+          const base = face === 1 ? 1000 : face * 100;
+          const mult = Math.pow(2, c - 3);
+          score += base * mult;
+          usedDice += c;
+        } else {
+          if (face === 1) {
+            score += c * 100;
+            usedDice += c;
+          } else if (face === 5) {
+            score += c * 50;
+            usedDice += c;
+          }
+        }
+      }
+
+      return { score, valid: usedDice === values.length && score > 0 };
+    }
+
+    function hasAnyScoringDice(availableDice) {
+      if (!availableDice.length) return false;
+      const counts = [0, 0, 0, 0, 0, 0, 0];
+      availableDice.forEach(v => counts[v]++);
+      if (availableDice.length === 6 && counts.slice(1).every(c => c === 1)) return true;
+      if (availableDice.length === 6 && counts.filter(c => c === 2).length === 3) return true;
+      if (counts[1] > 0 || counts[5] > 0) return true;
+      return counts.some(c => c >= 3);
+    }
+
+    // Center-Screen Turn Alert
+    let alertTimer = null;
+    function showTurnAlert(text, isBomb = false) {
+      const box = $("turnAlertBox");
+      const wrap = $("turnAlert");
+      box.textContent = text;
+      box.className = isBomb
+        ? "turn-toast bg-rose-600 text-white font-black tracking-wide uppercase px-5 py-2.5 rounded-xl shadow-2xl text-sm sm:text-base border-2 border-rose-300"
+        : "turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-5 py-2.5 rounded-xl shadow-2xl text-sm sm:text-base border-2 border-amber-300";
+      wrap.classList.remove("hidden");
+      clearTimeout(alertTimer);
+      alertTimer = setTimeout(() => wrap.classList.add("hidden"), 1600);
+    }
+
+    // Sync to Firestore if connected
+    async function syncState() {
+      render();
+      if (!roomId || isRemoteUpdate) return;
+      try {
+        await setDoc(doc(db, "dice_rooms", roomId), state);
+      } catch (err) {
+        console.error("Firestore sync error:", err);
+        $("connStatus").textContent = "Sync Error";
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+      }
+    }
+
+    // Render UI
+    function render() {
+      const activePlayer = state.players[state.currentPlayerIndex] || state.players[0];
+      $("activePlayerLabel").textContent = activePlayer.name;
+      $("statusBanner").textContent = state.message;
+      $("statusBanner").className = state.bombed
+        ? "min-h-[28px] text-center text-base font-black text-rose-400"
+        : "min-h-[28px] text-center text-sm font-semibold text-slate-300";
+
+      const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+      const selEval = calculateScore(selectedValues);
+      $("selectedPointsLabel").textContent = selEval.valid ? selEval.score : 0;
+      const runningTurnTotal = state.turnScore + (selEval.valid ? selEval.score : 0);
+      $("turnTotalLabel").textContent = runningTurnTotal;
+
+      // Scoreboard
+      const sb = $("scoreboard");
+      sb.innerHTML = "";
+      state.players.forEach((p, idx) => {
+        const isCurrent = idx === state.currentPlayerIndex;
+        const card = document.createElement("div");
+        card.className = `relative p-3.5 rounded-xl border transition ${
+          isCurrent
+            ? "bg-slate-900 border-amber-400 shadow-lg shadow-amber-500/10"
+            : "bg-slate-900/40 border-slate-800"
+        }`;
+        card.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-sm ${isCurrent ? "text-amber-400" : "text-slate-200"}">${p.name}</span>
+            ${
+              state.players.length > 1
+                ? `<button data-remove="${idx}" class="text-slate-500 hover:text-rose-400 text-xs px-1" title="Remove player">✕</button>`
+                : ""
+            }
+          </div>
+          <div class="text-2xl font-black mt-1">${p.score.toLocaleString()}</div>
+          <div class="text-[11px] mt-0.5 ${p.onBoard ? "text-emerald-400" : "text-slate-500"}">
+            ${p.onBoard ? "On Board" : "Needs 650 to open"}
+          </div>
+        `;
+        sb.appendChild(card);
+      });
+
+      sb.querySelectorAll("[data-remove]").forEach((btn) => {
+        btn.onclick = () => {
+          const removeIdx = Number(btn.dataset.remove);
+          const wasCurrent = removeIdx === state.currentPlayerIndex;
+          state.players.splice(removeIdx, 1);
+          if (state.currentPlayerIndex >= state.players.length) {
+            state.currentPlayerIndex = 0;
+          }
+          if (wasCurrent) {
+            resetTurnState(`${state.players[state.currentPlayerIndex].name}'s turn!`);
+            showTurnAlert(`${state.players[state.currentPlayerIndex].name}'s Turn`);
+          }
+          syncState();
+        };
+      });
+
+      // Dotted Dice Grid
+      const grid = $("diceGrid");
+      grid.innerHTML = "";
+      state.dice.forEach((val, idx) => {
+        const isLocked = state.locked[idx];
+        const isSelected = state.selected[idx];
+        const dieBtn = document.createElement("button");
+        dieBtn.disabled = !state.hasRolled || isLocked || state.bombed;
+        dieBtn.setAttribute("aria-label", `Die showing ${val}`);
+        dieBtn.className = `aspect-square rounded-2xl border-2 transition ${
+          isLocked
+            ? "bg-slate-800/40 border-slate-800 text-slate-600 cursor-not-allowed"
+            : isSelected
+            ? "bg-emerald-500/20 border-emerald-400 text-emerald-300 -translate-y-1 shadow-lg"
+            : "bg-slate-100 border-slate-300 hover:border-amber-400 text-slate-900 shadow-md"
+        }`;
+        dieBtn.innerHTML = createDiePipsHTML(val, isLocked);
+        dieBtn.onclick = () => {
+          state.selected[idx] = !state.selected[idx];
+          syncState();
+        };
+        grid.appendChild(dieBtn);
+      });
+
+      // Buttons
+      const canRoll = !state.bombed && (!state.hasRolled || selEval.valid);
+      $("rollBtn").disabled = !canRoll;
+
+      const meetsThreshold = activePlayer.onBoard
+        ? runningTurnTotal > 0
+        : runningTurnTotal >= 650;
+      $("bankBtn").disabled = !state.hasRolled || state.bombed || !selEval.valid || !meetsThreshold;
+    }
+
+    function resetTurnState(msg) {
+      state.turnScore = 0;
+      state.locked = [false, false, false, false, false, false];
+      state.selected = [false, false, false, false, false, false];
+      state.hasRolled = false;
+      state.bombed = false;
+      state.message = msg;
+    }
+
+    function advanceTurn(customBanner) {
+      state.currentPlayerIndex = (state.currentPlayerIndex + 1) % state.players.length;
+      const nextName = state.players[state.currentPlayerIndex].name;
+      resetTurnState(customBanner || `${nextName}'s turn — roll the dice!`);
+      showTurnAlert(`${nextName}'s Turn`);
+    }
+
+    // Roll Action
+    $("rollBtn").onclick = () => {
+    
