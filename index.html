@@ -262,14 +262,6 @@
       });
     }
 
-    function triggerSelectVibration() {
-      try {
-        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-          navigator.vibrate(25);
-        }
-      } catch (_) {}
-    }
-
     // 3x3 Pip Layouts for Die Faces 1-6 (indices 0..8)
     const PIP_PATTERNS = {
       1: [4],
@@ -352,3 +344,361 @@
             score += c * 100;
             usedDice += c;
           } else if (face === 5) {
+            score += c * 50;
+            usedDice += c;
+          }
+        }
+      }
+
+      return { score, valid: usedDice === values.length && score > 0 };
+    }
+
+    function hasAnyScoringDice(availableDice) {
+      if (!availableDice.length) return false;
+      const counts = [0, 0, 0, 0, 0, 0, 0];
+      availableDice.forEach(v => counts[v]++);
+      if (availableDice.length === 6 && counts.slice(1).every(c => c === 1)) return true;
+      if (availableDice.length === 6 && counts.filter(c => c === 2).length === 3) return true;
+      if (counts[1] > 0 || counts[5] > 0) return true;
+      return counts.some(c => c >= 3);
+    }
+
+    // Center-Screen Turn Alert
+    let alertTimer = null;
+    function showTurnAlert(text, isBomb = false) {
+      const box = $("turnAlertBox");
+      const wrap = $("turnAlert");
+      box.textContent = text;
+      box.className = isBomb
+        ? "turn-toast bg-rose-600 text-white font-black tracking-wide uppercase px-10 py-5 rounded-2xl shadow-2xl text-[1.75rem] sm:text-[2rem] border-4 border-rose-300"
+        : "turn-toast bg-amber-500 text-slate-950 font-black tracking-wide uppercase px-10 py-5 rounded-2xl shadow-2xl text-[1.75rem] sm:text-[2rem] border-4 border-amber-300";
+      wrap.classList.remove("hidden");
+      clearTimeout(alertTimer);
+      alertTimer = setTimeout(() => wrap.classList.add("hidden"), 1600);
+    }
+
+    // Sync to Firestore if connected
+    async function syncState() {
+      render();
+      if (!roomId || isRemoteUpdate || !db) return;
+      try {
+        await setDoc(doc(db, "dice_rooms", roomId), state);
+      } catch (err) {
+        console.error("Firestore sync error:", err);
+        const code = err?.code || "Sync Error";
+        $("connStatus").textContent = code === "permission-denied" ? "Rules Blocked" : `Err: ${code}`;
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+      }
+    }
+
+    // Render UI
+    function render() {
+      if (!Array.isArray(state.players) || !state.players.length) {
+        state.players = [{ name: "Shayne", score: 0, onBoard: false }];
+      }
+      if (state.currentPlayerIndex >= state.players.length) {
+        state.currentPlayerIndex = 0;
+      }
+
+      const activePlayer = state.players[state.currentPlayerIndex];
+      $("activePlayerLabel").textContent = activePlayer.name;
+      $("statusBanner").textContent = state.message || "Roll the dice to start your turn!";
+      $("statusBanner").className = state.bombed
+        ? "min-h-[28px] text-center text-base font-black text-rose-400"
+        : "min-h-[28px] text-center text-sm font-semibold text-slate-300";
+
+      const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+      const selEval = calculateScore(selectedValues);
+      $("selectedPointsLabel").textContent = selEval.valid ? selEval.score : 0;
+      const runningTurnTotal = state.turnScore + (selEval.valid ? selEval.score : 0);
+      $("turnTotalLabel").textContent = runningTurnTotal;
+
+      // Scoreboard
+      const sb = $("scoreboard");
+      sb.innerHTML = "";
+      state.players.forEach((p, idx) => {
+        const isCurrent = idx === state.currentPlayerIndex;
+        const card = document.createElement("div");
+        card.className = `relative p-3.5 rounded-xl border transition ${
+          isCurrent
+            ? "bg-slate-900 border-amber-400 shadow-lg shadow-amber-500/10"
+            : "bg-slate-900/40 border-slate-800"
+        }`;
+        card.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-sm ${isCurrent ? "text-amber-400" : "text-slate-200"}">${p.name}</span>
+            ${
+              state.players.length > 1
+                ? `<button data-remove="${idx}" class="text-slate-500 hover:text-rose-400 text-xs px-1" title="Remove player">✕</button>`
+                : ""
+            }
+          </div>
+          <div class="text-2xl font-black mt-1">${(p.score || 0).toLocaleString()}</div>
+          <div class="text-[11px] mt-0.5 ${p.onBoard ? "text-emerald-400" : "text-slate-500"}">
+            ${p.onBoard ? "On Board" : "Needs 650 to open"}
+          </div>
+        `;
+        sb.appendChild(card);
+      });
+
+      sb.querySelectorAll("[data-remove]").forEach((btn) => {
+        btn.onclick = () => {
+          const removeIdx = Number(btn.dataset.remove);
+          const wasCurrent = removeIdx === state.currentPlayerIndex;
+          state.players.splice(removeIdx, 1);
+          if (state.currentPlayerIndex >= state.players.length) {
+            state.currentPlayerIndex = 0;
+          }
+          if (wasCurrent) {
+            resetTurnState(`${state.players[state.currentPlayerIndex].name}'s turn!`);
+            showTurnAlert(`${state.players[state.currentPlayerIndex].name}'s Turn`);
+          }
+          syncState();
+        };
+      });
+
+      // Dotted Dice Grid
+      const grid = $("diceGrid");
+      grid.innerHTML = "";
+      state.dice.forEach((val, idx) => {
+        const isLocked = state.locked[idx];
+        const isSelected = state.selected[idx];
+        const dieBtn = document.createElement("button");
+        dieBtn.disabled = !state.hasRolled || isLocked || state.bombed;
+        dieBtn.setAttribute("aria-label", `Die showing ${val}`);
+        dieBtn.className = `aspect-square rounded-2xl border-2 transition ${
+          isLocked
+            ? "bg-slate-800/40 border-slate-800 text-slate-600 cursor-not-allowed"
+            : isSelected
+            ? "bg-emerald-500/20 border-emerald-400 text-emerald-300 -translate-y-1 shadow-lg"
+            : "bg-slate-100 border-slate-300 hover:border-amber-400 text-slate-900 shadow-md"
+        }`;
+        dieBtn.innerHTML = createDiePipsHTML(val, isLocked);
+        dieBtn.onclick = () => {
+          state.selected[idx] = !state.selected[idx];
+          syncState();
+        };
+        grid.appendChild(dieBtn);
+      });
+
+      // Buttons
+      const canRoll = !state.bombed && (!state.hasRolled || selEval.valid);
+      $("rollBtn").disabled = !canRoll;
+
+      const meetsThreshold = activePlayer.onBoard
+        ? runningTurnTotal > 0
+        : runningTurnTotal >= 650;
+      $("bankBtn").disabled = !state.hasRolled || state.bombed || !selEval.valid || !meetsThreshold;
+    }
+
+    function resetTurnState(msg) {
+      state.turnScore = 0;
+      state.locked = [false, false, false, false, false, false];
+      state.selected = [false, false, false, false, false, false];
+      state.hasRolled = false;
+      state.bombed = false;
+      state.message = msg;
+    }
+
+    function advanceTurn(customBanner) {
+      state.currentPlayerIndex = (state.currentPlayerIndex + 1) % state.players.length;
+      const nextName = state.players[state.currentPlayerIndex].name;
+      resetTurnState(customBanner || `${nextName}'s turn — roll the dice!`);
+      showTurnAlert(`${nextName}'s Turn`);
+    }
+
+    // Roll Action
+    $("rollBtn").onclick = () => {
+      if (state.hasRolled) {
+        const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+        const selEval = calculateScore(selectedValues);
+        if (!selEval.valid) return;
+        state.turnScore += selEval.score;
+        for (let i = 0; i < 6; i++) {
+          if (state.selected[i]) {
+            state.locked[i] = true;
+            state.selected[i] = false;
+          }
+        }
+        if (state.locked.every(Boolean)) {
+          state.locked = [false, false, false, false, false, false];
+        }
+      }
+
+      playDiceRollSound();
+
+      const rolledIndices = [];
+      for (let i = 0; i < 6; i++) {
+        if (!state.locked[i]) {
+          state.dice[i] = Math.floor(Math.random() * 6) + 1;
+          rolledIndices.push(i);
+        }
+      }
+
+      state.hasRolled = true;
+      const availableDice = rolledIndices.map((i) => state.dice[i]);
+
+      if (!hasAnyScoringDice(availableDice)) {
+        state.bombed = true;
+        state.turnScore = 0;
+        state.message = "💥 You Bombed! No scoring dice.";
+        showTurnAlert("You Bombed!", true);
+        syncState();
+        setTimeout(() => {
+          advanceTurn(`${state.players[state.currentPlayerIndex].name}'s turn!`);
+          syncState();
+        }, 1700);
+        return;
+      }
+
+      state.message = "Select scoring dice, then Roll Again or Bank Points.";
+      syncState();
+    };
+
+    // Bank Action
+    $("bankBtn").onclick = () => {
+      const selectedValues = state.dice.filter((_, i) => state.selected[i]);
+      const selEval = calculateScore(selectedValues);
+      if (!selEval.valid) return;
+
+      const totalEarned = state.turnScore + selEval.score;
+      const player = state.players[state.currentPlayerIndex];
+      if (!player.onBoard && totalEarned < 650) return;
+
+      player.onBoard = true;
+      player.score += totalEarned;
+
+      if (player.score >= 10000) {
+        resetTurnState(`🏆 ${player.name} wins with ${player.score.toLocaleString()} points!`);
+        showTurnAlert(`${player.name} Wins!`);
+        syncState();
+        return;
+      }
+
+      advanceTurn(`${player.name} banked ${totalEarned}! ${state.players[(state.currentPlayerIndex + 1) % state.players.length].name}'s turn.`);
+      syncState();
+    };
+
+    // Add Player
+    $("addPlayerBtn").onclick = () => {
+      const name = $("newPlayerInput").value.trim();
+      if (!name) return;
+      state.players.push({ name, score: 0, onBoard: false });
+      $("newPlayerInput").value = "";
+      syncState();
+    };
+
+    // Reset Scores
+    $("resetGameBtn").onclick = () => {
+      state.players.forEach((p) => {
+        p.score = 0;
+        p.onBoard = false;
+      });
+      state.currentPlayerIndex = 0;
+      resetTurnState(`${state.players[0].name}'s turn — roll the dice!`);
+      syncState();
+    };
+
+    // Online Room Connection
+    async function connectToRoom(code, isHost) {
+      if (!db) {
+        alert("Firestore is unavailable right now. You can still play in Local Mode.");
+        return;
+      }
+
+      $("connStatus").textContent = "Connecting...";
+      $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-amber-900/60 text-amber-300";
+
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Connection timed out. Check your internet or Firestore rules.")), 8000)
+      );
+
+      try {
+        const roomRef = doc(db, "dice_rooms", code);
+
+        if (isHost) {
+          await Promise.race([setDoc(roomRef, state), timeout]);
+        } else {
+          const snap = await Promise.race([getDoc(roomRef), timeout]);
+          if (!snap.exists()) {
+            throw new Error(`Room "${code}" not found.`);
+          }
+          isRemoteUpdate = true;
+          state = { ...state, ...snap.data() };
+          isRemoteUpdate = false;
+        }
+
+        if (unsubscribeRoom) unsubscribeRoom();
+        roomId = code;
+        $("roomCodeInput").value = code;
+        $("connStatus").textContent = `Room: ${code}`;
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-emerald-900/60 text-emerald-300";
+        $("copyLinkBtn").classList.remove("hidden");
+
+        const url = new URL(window.location.href);
+        url.searchParams.set("room", code);
+        window.history.replaceState({}, "", url);
+
+        unsubscribeRoom = onSnapshot(
+          roomRef,
+          (docSnap) => {
+            if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
+            isRemoteUpdate = true;
+            state = { ...state, ...docSnap.data() };
+            render();
+            isRemoteUpdate = false;
+          },
+          (err) => {
+            console.error("Snapshot listener error:", err);
+            $("connStatus").textContent = err.code === "permission-denied" ? "Rules Blocked" : "Disconnected";
+            $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+          }
+        );
+
+        render();
+      } catch (err) {
+        console.error(err);
+        const isPerm = err?.code === "permission-denied" || err?.message?.includes("permissions");
+        $("connStatus").textContent = isPerm ? "Rules Blocked" : err.message.includes("timed out") ? "Timed Out" : "Failed";
+        $("connStatus").className = "text-xs px-2.5 py-1 rounded-full bg-rose-900/60 text-rose-300";
+        alert(isPerm
+          ? "Firebase blocked access (Missing or insufficient permissions). Open Firebase Console > Firestore Database > Rules and allow read, write: if true;"
+          : err.message
+        );
+      }
+    }
+
+    $("createRoomBtn").onclick = () => {
+      const code = Math.random().toString(36).substring(2, 6).toUpperCase();
+      connectToRoom(code, true);
+    };
+
+    $("joinRoomBtn").onclick = () => {
+      const code = $("roomCodeInput").value.trim().toUpperCase();
+      if (!code) return;
+      connectToRoom(code, false);
+    };
+
+    $("copyLinkBtn").onclick = async () => {
+      if (!roomId) return;
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${roomId}`;
+      try {
+        await navigator.clipboard.writeText(inviteUrl);
+        $("copyLinkBtn").textContent = "Copied!";
+        setTimeout(() => ($("copyLinkBtn").textContent = "Copy Invite Link"), 2000);
+      } catch {
+        prompt("Copy this invite link:", inviteUrl);
+      }
+    };
+
+    // Always render local UI immediately before attempting any room auto-join
+    render();
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const autoRoom = urlParams.get("room");
+    if (autoRoom) {
+      connectToRoom(autoRoom.trim().toUpperCase(), false);
+    }
+  </script>
+</body>
+</html>
