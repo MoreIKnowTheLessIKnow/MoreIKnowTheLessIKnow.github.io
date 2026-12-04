@@ -262,6 +262,14 @@
       });
     }
 
+    function triggerSelectVibration() {
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate([35]);
+        }
+      } catch (_) {}
+    }
+
     // 3x3 Pip Layouts for Die Faces 1-6 (indices 0..8)
     const PIP_PATTERNS = {
       1: [4],
@@ -475,8 +483,14 @@
         }`;
         dieBtn.innerHTML = createDiePipsHTML(val, isLocked);
         dieBtn.onclick = () => {
-          state.selected[idx] = !state.selected[idx];
+          const willSelect = !state.selected[idx];
+          state.selected[idx] = willSelect;
+          const nextSelected = state.dice.filter((_, i) => state.selected[i]);
+          const nextEval = calculateScore(nextSelected);
           syncState();
+          if (willSelect && nextEval.valid) {
+            triggerSelectVibration();
+          }
         };
         grid.appendChild(dieBtn);
       });
