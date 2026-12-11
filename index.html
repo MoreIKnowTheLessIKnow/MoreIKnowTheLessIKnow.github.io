@@ -304,8 +304,8 @@
     // Game State
     let state = {
       players: [
-        { name: "Shayne", score: 0, onBoard: false },
-        { name: "Mawmaw", score: 0, onBoard: false }
+        { name: "Shayne", score: 0, onBoard: false, turns: 0, bombs: 0 },
+        { name: "Mawmaw", score: 0, onBoard: false, turns: 0, bombs: 0 }
       ],
       currentPlayerIndex: 0,
       turnScore: 0,
@@ -416,7 +416,7 @@
     // Render UI
     function render() {
       if (!Array.isArray(state.players) || !state.players.length) {
-        state.players = [{ name: "Shayne", score: 0, onBoard: false }];
+        state.players = [{ name: "Shayne", score: 0, onBoard: false, turns: 0, bombs: 0 }];
       }
       if (state.currentPlayerIndex >= state.players.length) {
         state.currentPlayerIndex = 0;
@@ -440,6 +440,9 @@
       sb.innerHTML = "";
       state.players.forEach((p, idx) => {
         const isCurrent = idx === state.currentPlayerIndex;
+        const turnsPlayed = p.turns || 0;
+        const avgTurnScore = turnsPlayed > 0 ? Math.round((p.score || 0) / turnsPlayed) : 0;
+        const bombCount = p.bombs || 0;
         const card = document.createElement("div");
         card.className = `relative p-3.5 rounded-xl border transition ${
           isCurrent
@@ -458,6 +461,10 @@
           <div class="text-2xl font-black mt-1">${(p.score || 0).toLocaleString()}</div>
           <div class="text-[11px] mt-0.5 ${p.onBoard ? "text-emerald-400" : "text-slate-500"}">
             ${p.onBoard ? "On Board" : "Needs 650 to open"}
+          </div>
+          <div class="text-[11px] mt-1 pt-1 border-t border-slate-800/80 flex items-center justify-between text-slate-400">
+            <span>Avg/Turn: <strong class="text-slate-200">${avgTurnScore.toLocaleString()}</strong></span>
+            <span>Bombs: <strong class="${bombCount > 0 ? "text-rose-400" : "text-slate-200"}">${bombCount}</strong></span>
           </div>
         `;
         sb.appendChild(card);
@@ -611,6 +618,9 @@
       if (!hasAnyScoringDice(availableDice)) {
         state.bombed = true;
         state.turnScore = 0;
+        const player = state.players[state.currentPlayerIndex];
+        player.turns = (player.turns || 0) + 1;
+        player.bombs = (player.bombs || 0) + 1;
         state.message = "💥 You Bombed! No scoring dice.";
         if (!bigRollCelebrated) showTurnAlert("You Bombed!", true);
         syncState();
@@ -644,6 +654,7 @@
 
       player.onBoard = true;
       player.score += totalEarned;
+      player.turns = (player.turns || 0) + 1;
 
       if (selEval.score > 1000) {
         showTurnAlert(`🎉 ${player.name} Rolled ${selEval.score.toLocaleString()}!`, "celebrate");
@@ -689,7 +700,7 @@
     $("addPlayerBtn").onclick = () => {
       const name = $("newPlayerInput").value.trim();
       if (!name) return;
-      state.players.push({ name, score: 0, onBoard: false });
+      state.players.push({ name, score: 0, onBoard: false, turns: 0, bombs: 0 });
       $("newPlayerInput").value = "";
       syncState();
     };
@@ -699,6 +710,8 @@
       state.players.forEach((p) => {
         p.score = 0;
         p.onBoard = false;
+        p.turns = 0;
+        p.bombs = 0;
       });
       state.currentPlayerIndex = 0;
       state.pulseDice = false;
